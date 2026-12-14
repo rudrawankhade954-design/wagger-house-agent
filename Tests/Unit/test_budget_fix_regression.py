@@ -211,11 +211,14 @@ def test_no_misleading_promises_about_handoff() -> None:
     assert "This demonstration cannot transfer your enquiry" in callback_result["response"]
 
     offer_engine, _offer_calls = engine_replying(
-        "That is a website listing. Would you like me to pass that on?"
+        "That is a listing. Would you like me to pass that on?"
     )
-    offer_result = offer_engine.handle("handoff-offer", "What is the Comfort Groom price?")
+    offer_result = offer_engine.handle("handoff-offer", "What is a bath and haircut price?")
     assert offer_result["provider_status"] == "groq_guardrail"
-    assert "This demonstration cannot transfer your enquiry" in offer_result["response"]
+    # No handoff language is ever promised. A price question instead gets the
+    # truthful no-published-price answer rather than the handoff notice.
+    assert "pass that on" not in offer_result["response"].casefold()
+    assert "no grooming prices are published" in offer_result["response"].casefold()
 
 
 def test_system_prompt_forbids_misleading_promises() -> None:

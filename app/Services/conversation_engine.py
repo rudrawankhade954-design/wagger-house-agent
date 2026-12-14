@@ -661,8 +661,18 @@ class WaggerHouseConversationEngine:
             )
             active_status = self.provider_status
         except FalseHandoffError as exc:
-            # The model proposed a handoff this prototype cannot perform.
-            response = exc.safe_message
+            # The model proposed a handoff this prototype cannot perform. Use the
+            # truthful handoff text only when a person was actually requested;
+            # otherwise answer the question that was asked, without the promise.
+            if intent == "human_assistance":
+                response = exc.safe_message
+            else:
+                response = self._safe_fallback_response(
+                    message=text,
+                    intent=intent,
+                    context=merged_context,
+                    state=state,
+                )
             active_status = ProviderStatus(
                 effective_mode=self.provider.mode,
                 status="groq_guardrail",
@@ -750,6 +760,19 @@ class WaggerHouseConversationEngine:
                 "arrangement, but Wagger House does not publish these terms "
                 "itself. Please confirm coverage, timings and any charges "
                 "directly with Wagger House on +91 99303 23854."
+            )
+        if intent == "pricing":
+            return (
+                "No grooming prices are published on the reviewed Instagram "
+                "profile or directory listings, and this demonstration cannot "
+                "quote or confirm a price. Wagger House quotes rates directly; "
+                "you can ask on +91 99303 23854."
+            )
+        if intent == "hours":
+            return (
+                "No opening hours are published for Wagger House, so I cannot "
+                "confirm timings here. Please call or WhatsApp +91 99303 23854 "
+                "to check before visiting."
             )
         budget = context.get("budget")
         budget_currency = context.get("budget_currency", "unclear")

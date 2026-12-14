@@ -358,6 +358,26 @@ def test_pickup_availability_claim_is_replaced_with_caveat() -> None:
     assert "cannot transfer" not in response.casefold()
 
 
+def test_hours_question_never_gets_handoff_text() -> None:
+    provider, _calls = make_provider(
+        status=200,
+        body=completion(
+            "An older listing says 9 to 5. Would you like me to pass that on?"
+        ),
+    )
+    engine = WaggerHouseConversationEngine(
+        store=InMemoryConversationStore(), provider=provider
+    )
+    result = engine.handle("hours-handoff", "What are your opening hours?")
+
+    response = result["response"].casefold()
+    assert result["provider_status"] == "groq_guardrail"
+    assert "cannot transfer" not in response
+    assert "pass that on" not in response
+    assert "no opening hours are published" in response
+    assert "+91 99303 23854" in result["response"]
+
+
 def test_unverified_package_prices_are_rejected() -> None:
     profile = load_knowledge()
 
