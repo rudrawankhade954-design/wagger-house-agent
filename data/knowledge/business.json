@@ -1,0 +1,163 @@
+{
+  "name": "Wagger House",
+  "website": "https://www.instagram.com/waggerhouse/",
+  "website_status": "Wagger House does not publish an official website. The Instagram profile (@waggerhouse) and public business directory listings were reviewed for this demo build. Service descriptions, address, pickup and drop notes and contact details are profile and directory listings only. Live appointment availability, final prices and booking confirmations must be confirmed directly with Wagger House.",
+  "facts": [
+    {
+      "key": "identity",
+      "value": "Wagger House is a pet grooming salon and spa in Juhu, Mumbai, grooming both dogs and cats.",
+      "confidence": "verified_on_instagram_profile",
+      "note": "Instagram bio describes the business as a 'Pet Grooming Salon and Spa'; public directory listings describe it as a pet grooming salon and spa serving Juhu.",
+      "source_url": "https://www.instagram.com/waggerhouse/",
+      "source_date": "2026-12-13",
+      "safe_to_state": true,
+      "caveat": "The business describes itself this way; confirm current services directly with Wagger House."
+    },
+    {
+      "key": "location",
+      "value": "Wagger House, KALIKA, Cross Road No. 4, behind Juhu Club Millennium, Gulmohar Road, Juhu, Mumbai, Maharashtra 400049.",
+      "confidence": "listed_in_business_directory",
+      "note": "Address shown on public directory listings for Wagger House; the older listings also call it Kalika Building, behind Millennium Club, Gulmohar Cross Road, Juhu.",
+      "source_url": "https://magicpin.in/Mumbai/Juhu-Scheme/Other/Wagger-House-Pet-Grooming-Salon-and-Spa/store/2503964",
+      "source_date": "2026-12-13",
+      "safe_to_state": true,
+      "caveat": "This is a directory listing. Confirm the address and salon timings with Wagger House before visiting."
+    },
+    {
+      "key": "phone",
+      "value": "+91 99303 23854",
+      "confidence": "listed_in_business_directory",
+      "note": "Phone number shown on public directory listings and the Facebook page for Wagger House.",
+      "source_url": "https://lbb.in/mumbai/wagger-house-ceb4e8/",
+      "source_date": "2026-12-13",
+      "safe_to_state": true,
+      "caveat": "This prototype cannot place calls."
+    },
+    {
+      "key": "whatsapp",
+      "value": "+91 99303 23854 (wa.me/919930323854)",
+      "confidence": "listed_in_business_directory",
+      "note": "The same phone number is listed for calls and WhatsApp on public directory listings.",
+      "source_url": "https://kaam.com/b/wagger-house-mumbai",
+      "source_date": "2026-12-13",
+      "safe_to_state": true,
+      "caveat": "This prototype is not connected to WhatsApp and cannot send messages."
+    },
+    {
+      "key": "instagram",
+      "value": "https://www.instagram.com/waggerhouse/",
+      "confidence": "verified_on_instagram_profile",
+      "note": "Instagram profile linked from the business's public directory listing and used for posts, reels and highlights.",
+      "source_url": "https://www.instagram.com/waggerhouse/",
+      "source_date": "2026-12-13",
+      "safe_to_state": true,
+      "caveat": "This prototype cannot access or post to Instagram."
+    },
+    {
+      "key": "hours",
+      "value": "No opening hours are published on the reviewed Instagram profile or directory listings.",
+      "confidence": "not_published",
+      "note": "Instagram bio and the reviewed directory listings show contact details and address but no opening hours.",
+      "source_url": "https://www.instagram.com/waggerhouse/",
+      "source_date": "2026-12-13",
+      "safe_to_state": true,
+      "caveat": "Call or WhatsApp Wagger House to confirm current timings before visiting."
+    },
+    {
+      "key": "services",
+      "value": "Pet grooming and spa services for dogs and cats, including baths, haircuts and styling, nail trimming, ear cleaning, massages, and specialised skin and coat treatments using premium pet-safe products, with medicated treatments available.",
+      "confidence": "listed_in_business_directory",
+      "note": "Service descriptions on public directory listings and established press round-ups of Mumbai pet salons.",
+      "source_url": "https://magicpin.in/Mumbai/Juhu-Scheme/Other/Wagger-House-Pet-Grooming-Salon-and-Spa/store/2503964",
+      "source_date": "2026-12-13",
+      "safe_to_state": true,
+      "caveat": "Exact treatments, appointment availability and current pricing must be confirmed directly with Wagger House."
+    },
+    {
+      "key": "cats",
+      "value": "Wagger House grooms cats as well as dogs, and press round-ups note experience with long-coated and purebred pets such as Lhasa Apsos, Pekingese, Shih Tzus and Chow Chows.",
+      "confidence": "listed_in_business_directory",
+      "note": "Directory listing describing dogs and cats, and a Mumbai pet-salon round-up describing the breeds handled.",
+      "source_url": "https://lbb.in/mumbai/pet-salons",
+      "source_date": "2026-12-13",
+      "safe_to_state": true,
+      "caveat": "The press description is editorial, not a business statement; confirm cat grooming when booking."
+    },
+    {
+      "key": "pickup_drop",
+      "value": "A Mumbai pet-salon round-up says Wagger House offers a pickup and drop service, usually for Juhu, Versova and Lokhandwala, with other localities possible by prior arrangement and video calls during grooming. The business's own profile and listings do not publish pickup and drop terms.",
+      "confidence": "third_party_press_listing",
+      "note": "LBB Mumbai pet-salon article describing Wagger House's pickup and drop service and restrictions.",
+      "source_url": "https://lbb.in/mumbai/pet-salons",
+      "source_date": "2026-12-13",
+      "safe_to_state": true,
+      "caveat": "This is an older editor's description, not current business terms. Confirm pickup and drop availability, areas and charges with Wagger House."
+    },
+    {
+      "key": "booking",
+      "value": "Appointments are arranged directly with Wagger House by phone or WhatsApp on +91 99303 23854, or through a direct message on Instagram @waggerhouse. No online booking form is published.",
+      "confidence": "listed_in_business_directory",
+      "note": "Contact details on public directory listings and the Instagram profile; no booking form found on the reviewed pages.",
+      "source_url": "https://www.instagram.com/waggerhouse/",
+      "source_date": "2026-12-13",
+      "safe_to_state": true,
+      "caveat": "This prototype cannot submit a request, hold a slot or confirm an appointment."
+    },
+    {
+      "key": "pricing",
+      "value": "No grooming prices are published on the reviewed Instagram profile or directory listings.",
+      "confidence": "not_published",
+      "note": "Instagram bio, posts and the reviewed directory listings show no rates, package prices or add-on charges.",
+      "source_url": "https://www.instagram.com/waggerhouse/",
+      "source_date": "2026-12-13",
+      "safe_to_state": true,
+      "caveat": "Wagger House quotes current prices directly; this prototype cannot quote or confirm a price."
+    },
+    {
+      "key": "rating",
+      "value": "Public directory listings show a Google rating of about 4.6 stars, with figures ranging from 11 to 70 reviews across listings.",
+      "confidence": "third_party_directory_rating",
+      "note": "Aggregated directory listings; ratings and review counts change and were not independently audited.",
+      "source_url": "https://mumbai96.com/juhu/pet-grooming",
+      "source_date": "2026-12-13",
+      "safe_to_state": true,
+      "caveat": "Third-party listing figure only; check current reviews before relying on it."
+    },
+    {
+      "key": "products",
+      "value": "Directory listings describe premium, pet-safe grooming products.",
+      "confidence": "listed_in_business_directory",
+      "note": "Magicpin business description for Wagger House.",
+      "source_url": "https://magicpin.in/Mumbai/Juhu-Scheme/Other/Wagger-House-Pet-Grooming-Salon-and-Spa/store/2503964",
+      "source_date": "2026-12-13",
+      "safe_to_state": true,
+      "caveat": "No product brand names or ingredient lists are published."
+    },
+    {
+      "key": "owners",
+      "value": "No owner, groomer or staff names are published on the reviewed profile or listings.",
+      "confidence": "not_published",
+      "note": "Leadership and staff details were not found in the reviewed material.",
+      "source_url": "https://www.instagram.com/waggerhouse/",
+      "source_date": "2026-12-13",
+      "safe_to_state": true,
+      "caveat": "This prototype cannot name, assign or verify any groomer."
+    }
+  ],
+  "packages": [],
+  "promotions": [],
+  "unknown_topics": [
+    "grooming prices, treatment rates, add-on charges and any discount, offer or promotion",
+    "live appointment availability, open slots, groomer schedules and waiting times",
+    "confirmed bookings, slot reservations and payment status",
+    "opening and closing hours, weekly offs and holiday timings",
+    "payment methods, deposits, refunds, cancellation and rescheduling policy, and no-show terms",
+    "pickup and drop coverage, charges, timing and vehicle details",
+    "medical, skin, parasite or vaccination advice, diagnosis or treatment for a pet",
+    "individual groomer names, personal credentials, background-check results and assignment",
+    "product brand names, ingredient lists and allergen contents",
+    "insurance, liability and compensation terms",
+    "any official website, since none is published",
+    "human handoff, callbacks and message forwarding"
+  ]
+}

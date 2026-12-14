@@ -1,0 +1,1274 @@
+"""AI providers for the demo: deterministic mock and optional Groq.
+
+Mock remains the default. Groq is used only when the server-side environment
+contains both GROQ_API_KEY and GROQ_MODEL and an allowed mode requests it.
+No API key is ever placed in browser assets, HTTP responses, logs, or error
+text. Conversations stay in memory only.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+import urllib.error
+import urllib.request
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from typing import Any, Callable, Sequence
+
+from app.Core.config import Settings, settings
+from app.Models.business import BusinessProfile
+
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+
+# Conversation memory is deliberately short-lived and bounded. The engine pulls
+# only the most recent messages, and the provider enforces a character ceiling
+# so a long session cannot turn into an oversized provider request.
+MAX_CONVERSATION_MESSAGES = 30
+MAX_CONVERSATION_CHARS = 12000
+MAX_SINGLE_MESSAGE_CHARS = 4000
+MAX_CONTEXT_CHARS = 2000
+
+HttpPost = Callable[[str, dict[str, str], bytes, float], tuple[int, bytes]]
+
+
+class ProviderError(Exception):
+    """Base error with a caller-safe message that never contains secrets."""
+
+    safe_message = "AI provider error. No mock response was substituted."
+
+    def __init__(self, safe_message: str | None = None) -> None:
+        super().__init__(safe_message or self.safe_message)
+        self.safe_message = safe_message or self.safe_message
+
+
+class ProviderConfigurationError(ProviderError):
+    safe_message = "AI configuration is incomplete. No mock response was substituted."
+
+
+class AuthenticationError(ProviderError):
+    safe_message = (
+        "AI authentication failed. Check the server-side provider configuration. "
+        "No mock response was substituted."
+    )
+
+
+class RateLimitError(ProviderError):
+    safe_message = (
+        "The AI provider's rate limit was reached. Please try again later. "
+        "No mock response was substituted."
+    )
+
+
+class ModelNotFoundError(ProviderError):
+    safe_message = (
+        "The configured AI model is unavailable or not enabled for this API key. "
+        "Check GROQ_MODEL against your Groq dashboard. "
+        "No mock response was substituted."
+    )
+
+
+class ProviderTimeoutError(ProviderError):
+    safe_message = (
+        "The AI request timed out. Please try again. No mock response was substituted."
+    )
+
+
+class ProviderUnavailableError(ProviderError):
+    safe_message = (
+        "The AI provider is temporarily unavailable. Please try again later. "
+        "No mock response was substituted."
+    )
+
+
+class UnsafeResponseError(ProviderError):
+    safe_message = (
+        "The AI returned a statement that cannot be verified here, so it was not "
+        "shown. Nothing is forwarded to anyone in this demonstration."
+    )
+
+
+# The one guardrail failure with a deliberately specific customer-facing answer:
+# asking for a person is reasonable, but this prototype cannot perform a handoff.
+HANDOFF_RESPONSE = (
+    "This demonstration cannot transfer your enquiry to a member of the Wagger "
+    "House team. You can reach Wagger House on +91 99303 23854, or on WhatsApp "
+    "at +91 99303 23854 (wa.me/919930323854)."
+)
+
+
+class FalseHandoffError(UnsafeResponseError):
+    """The model claimed a handoff that does not exist in this prototype."""
+
+    safe_message = HANDOFF_RESPONSE
+
+
+@dataclass(frozen=True)
+class ProviderStatus:
+    """Honest, non-secret provider information for APIs and the browser UI."""
+
+    effective_mode: str
+    status: str
+    label: str
+    message: str
+    configured: bool
+    requested_mode: str
+
+
+class AIProvider(ABC):
+    mode: str = "unknown"
+    NEW_CONVERSATION_MESSAGE = (
+        "New conversation started. How can I help with dog grooming, cat grooming "
+        "or a spa treatment at Wagger House in Juhu today?"
+    )
+
+    @abstractmethod
+    def generate(
+        self,
+        message: str,
+        intent: str,
+        context: dict[str, Any],
+        profile: BusinessProfile,
+        state: str,
+        history: Sequence[dict[str, Any]] | None = None,
+    ) -> str:
+        """Return a response using profile, context and chronological history.
+
+        ``history`` contains the stored messages for this client, including the
+        current user message exactly once when supplied by the engine. The
+        ``message`` argument remains as a safe single-turn fallback for direct
+        provider calls and the deterministic mock.
+        """
+
+
+class MockAIProvider(AIProvider):
+    mode = "mock"
+
+    def generate(
+        self,
+        message: str,
+        intent: str,
+        context: dict[str, Any],
+        profile: BusinessProfile,
+        state: str,
+        history: Sequence[dict[str, Any]] | None = None,
+    ) -> str:
+        # The deterministic mock stays intent-driven; real conversation memory
+        # is handled by Groq. Accepting history keeps provider interfaces aligned.
+        _ = history
+        lower = message.casefold()
+
+        if intent == "human_assistance":
+            return HANDOFF_RESPONSE
+
+        if any(
+            phrase in lower
+            for phrase in (
+                "pickup",
+                "pick up",
+                "pick-up",
+                "picked up",
+                "collect my",
+                "drop off",
+                "drop-off",
+                "doorstep",
+            )
+        ):
+            return self._with_noted(
+                "A third-party press listing mentions a pickup and drop option "
+                "around Juhu, Versova and Lokhandwala, with other areas by prior "
+                "arrangement, but Wagger House does not publish these terms itself. "
+                "Please confirm coverage, timings and any charges directly with "
+                "Wagger House on +91 99303 23854.",
+                context,
+            )
+
+        if intent == "greeting":
+            return self._with_noted(
+                "Namaste! I'm the AI assistant for Wagger House, the pet grooming "
+                "salon and spa in Juhu. I can help with dog and cat grooming, baths, "
+                "haircuts, spa treatments and appointment questions. Mock mode; "
+                "WhatsApp is disconnected and no customer data is written to disk. "
+                "What does your pet need?",
+                context,
+            )
+
+        if intent == "website":
+            return self._with_noted(
+                "Wagger House does not publish an official website. The public "
+                "profile is on Instagram at instagram.com/waggerhouse, and I can't "
+                "check live posts or messages from this demo, so current services "
+                "and slots should be confirmed with Wagger House.",
+                context,
+            )
+
+        if intent == "hours":
+            return self._with_noted(
+                "The reviewed Instagram profile and directory listings do not "
+                "publish opening hours, so I can't confirm when the salon is open. "
+                "Please call or WhatsApp Wagger House on +91 99303 23854 to check "
+                "the current timings before visiting.",
+                context,
+            )
+
+        if intent == "location":
+            return self._with_noted(
+                "Wagger House is listed at KALIKA, Cross Road No. 4, behind Juhu "
+                "Club Millennium, Gulmohar Road, Juhu, Mumbai 400049. Grooming is "
+                "done at the salon, and a Mumbai pet-salon round-up mentions a "
+                "pickup and drop option around Juhu, Versova and Lokhandwala, which "
+                "Wagger House would need to confirm for your address.",
+                context,
+            )
+
+        if intent == "contact":
+            parts = []
+            for label, key in (
+                ("Phone", "phone"),
+                ("WhatsApp", "whatsapp"),
+                ("Instagram", "instagram"),
+            ):
+                fact = profile.fact(key)
+                if fact and fact.safe_to_state:
+                    parts.append(f"{label}: {fact.value}")
+            if not parts:
+                parts.append("no verified contact details are available in this build")
+            return self._with_noted(
+                "Wagger House lists "
+                + "; ".join(parts)
+                + ". This prototype is not connected to WhatsApp or Instagram and "
+                "does not send messages, emails or calls.",
+                context,
+            )
+
+        if intent in {"appointment", "booking"}:
+            summary = self._context_summary(context)
+            base = (
+                "Appointments are arranged directly with Wagger House by phone or "
+                "WhatsApp on +91 99303 23854, or by direct message on Instagram "
+                "@waggerhouse. No online booking form is published. This prototype "
+                "cannot submit a request, hold a slot or confirm an appointment."
+            )
+            if summary:
+                base = f"Thanks, I've noted {summary}. " + base
+            return base
+
+        if intent == "health":
+            return (
+                "Wagger House lists skin and coat treatments and medicated "
+                "treatments, but this assistant cannot give medical, skin or "
+                "vaccination advice. If your pet has a rash, wound, lump, infection "
+                "or seems unwell, please speak to a veterinarian first. Wagger House "
+                "can still discuss grooming once your vet is comfortable with it."
+            )
+
+        if intent == "payment":
+            return self._with_noted(
+                "No payment, deposit or refund terms are published for Wagger "
+                "House. Payment is arranged directly with the salon, and this "
+                "prototype cannot take payments, deposits or instalments.",
+                context,
+            )
+
+        if intent == "policy":
+            return self._with_noted(
+                "No cancellation, rescheduling, refund or no-show policy is "
+                "published for Wagger House, so I cannot quote one. Please confirm "
+                "the current terms with the salon directly; this prototype cannot "
+                "cancel, reschedule or refund anything.",
+                context,
+            )
+
+        if intent == "offers":
+            return self._with_noted(
+                "I found no published offer, discount or promo code for Wagger "
+                "House. Please check with Wagger House directly for any current "
+                "offer.",
+                context,
+            )
+
+        if intent == "pricing":
+            summary = self._context_summary(context)
+            base = (
+                "No grooming prices are published on the reviewed Instagram "
+                "profile or directory listings. Rates usually depend on your pet's "
+                "size, coat and condition and the treatment chosen, so Wagger House "
+                "quotes them directly. This prototype cannot quote or confirm a "
+                "price here."
+            )
+            if summary:
+                base = f"Thanks, I've noted {summary}. " + base
+            return base
+
+        if intent == "packages":
+            summary = self._context_summary(context)
+            base = (
+                "Wagger House lists grooming and spa treatments rather than named "
+                "packages: baths, haircuts and styling, nail trimming, ear "
+                "cleaning, massages, and specialised skin and coat treatments using "
+                "premium pet-safe products, with medicated treatments available. "
+                "Which pet are you booking for?"
+            )
+            if summary:
+                base = f"Thanks, I've noted {summary}. " + base
+            return base
+
+        if intent == "services":
+            summary = self._context_summary(context)
+            base = (
+                "Wagger House is a pet grooming salon and spa in Juhu for dogs and "
+                "cats. The listed treatments include baths, haircuts and styling, "
+                "nail trimming, ear cleaning, massages, de-shedding and specialised "
+                "skin and coat treatments, with medicated options. Which service "
+                "did you have in mind?"
+            )
+            if summary:
+                base = f"Thanks, I've noted {summary}. " + base
+            return base
+
+        if intent == "about":
+            about = profile.fact("identity")
+            detail = (
+                about.value
+                if about
+                else "A pet grooming salon and spa in Juhu, Mumbai, grooming dogs and cats."
+            )
+            return self._with_noted(
+                f"I'm a demo assistant for {profile.name}. {detail} I can help with "
+                "grooming and spa questions using the details published on its "
+                "Instagram profile and public business listings.",
+                context,
+            )
+
+        if intent == "thanks":
+            return self._with_noted(
+                "You're welcome. Whenever you're ready, tell me whether it's for a "
+                "dog or a cat, the breed, the treatment you want, your area in "
+                "Mumbai and a preferred date.",
+                context,
+            )
+
+        if context.get("budget"):
+            if context.get("budget_currency") == "unclear":
+                return self._with_noted(
+                    f"Thanks, I've noted your budget of {context.get('budget')}. "
+                    "Which currency should I read that in? I can use it to shape "
+                    "your enquiry, but I can't confirm a price or availability.",
+                    context,
+                )
+            return self._with_noted(
+                f"Thanks, I've noted your budget of {context.get('budget')}. I can "
+                "use it to shape your enquiry, but I can't confirm a price or "
+                "availability.",
+                context,
+            )
+
+        return self._next_details_reply(context)
+
+    @staticmethod
+    def _missing_details(context: dict[str, Any]) -> list[str]:
+        missing: list[str] = []
+        if not context.get("service"):
+            missing.append("which grooming service or treatment you are interested in")
+        if not context.get("pet"):
+            missing.append("whether it is for a dog or a cat")
+        if not context.get("date"):
+            missing.append("your preferred date")
+        if not context.get("location"):
+            missing.append("your area in Mumbai")
+        return missing
+
+    def _next_details_reply(self, context: dict[str, Any]) -> str:
+        """Ask only for details that are still missing, never repeat known ones."""
+        known = self._context_summary(context)
+        if not known:
+            return (
+                "I can help with dog grooming, cat grooming, baths, haircuts, "
+                "massages and skin and coat treatments at Wagger House in Juhu. "
+                "Tell me whether it's for a dog or a cat, the treatment you want, "
+                "your area in Mumbai and a preferred date, and Wagger House can "
+                "confirm the slot. I cannot confirm appointments, prices or "
+                "availability here."
+            )
+        missing = self._missing_details(context)
+        if missing:
+            ask = (
+                missing[0]
+                if len(missing) == 1
+                else ", ".join(missing[:-1]) + " and " + missing[-1]
+            )
+            return (
+                f"Thanks, I've noted {known}. Could you also tell me {ask}? "
+                "Wagger House can then confirm the slot; I can't confirm "
+                "appointments, prices or availability here."
+            )
+        if context.get("budget"):
+            next_question = (
+                "Is there anything else you would like, such as a particular "
+                "treatment or add-on?"
+            )
+        else:
+            next_question = "Would you like to share a budget or any preferences?"
+        return (
+            f"Thanks, I've noted {known}. {next_question} Wagger House "
+            "can confirm the slot; I can't confirm appointments, prices or "
+            "availability here."
+        )
+
+    @staticmethod
+    def _noted_parts(context: dict[str, Any]) -> list[str]:
+        parts: list[str] = []
+        for key in (
+            "pet",
+            "breed",
+            "size",
+            "coat",
+            "service",
+            "date",
+            "time",
+            "location",
+            "occasion",
+            "budget",
+            "name",
+        ):
+            value = context.get(key)
+            if not value:
+                continue
+            if key == "budget":
+                parts.append(f"a budget of {value}")
+            elif key == "name":
+                parts.append(f"your name, {value}")
+            elif key == "pet":
+                parts.append(f"a {value}")
+            elif key == "size":
+                parts.append(f"a {value} pet")
+            elif key == "location":
+                parts.append(f"your area, {value}")
+            else:
+                parts.append(str(value))
+        return parts
+
+    def _with_noted(self, base: str, context: dict[str, Any]) -> str:
+        parts = self._noted_parts(context)
+        if not parts:
+            return base
+        return f"{base} Noted: {'; '.join(parts)}."
+
+    def _context_summary(self, context: dict[str, Any]) -> str:
+        parts = self._noted_parts(context)
+        if not parts:
+            return ""
+        if len(parts) == 1:
+            return parts[0]
+        return ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+# Amounts are checked separately: a figure the customer just supplied is
+# enquiry context, not an invented business price. See _validate below.
+_AMOUNT_PATTERNS = (
+    re.compile(r"£\s*[\d,]+"),
+    re.compile(r"\b(?:gbp|sterling)\s*[\d,]+", re.IGNORECASE),
+    re.compile(r"\$\s*[\d,]+"),
+    re.compile(r"\b(?:usd|aud|cad)\s*[\d,]+", re.IGNORECASE),
+    re.compile(r"€\s*[\d,]+"),
+    re.compile(r"\b(?:eur|euros?)\s*[\d,]+", re.IGNORECASE),
+    re.compile(r"₹\s*[\d,]+"),
+    re.compile(r"\b(?:inr|rupees?|rs\.?)\s*[\d,]+", re.IGNORECASE),
+)
+
+# Phrases that turn an amount into a business claim rather than a neutral echo
+# of the customer's own budget.
+_BUSINESS_AMOUNT_PHRASES = (
+    "can confirm",
+    "we confirm",
+    "we offer",
+    "we have",
+    "price is",
+    "price of",
+    "priced at",
+    "costs",
+    "cost of",
+    "starting at",
+    "starting from",
+    "our package",
+    "our price",
+    "our rate",
+    "wagger house package",
+    "waggerhouse package",
+    "grooming package",
+    "package price",
+    "package costs",
+    "session costs",
+    "session price",
+    "grooming costs",
+    "grooming price",
+    "per session",
+    "available at",
+    "available from",
+    "special offer",
+    "current offer",
+    "service price",
+    "rate is",
+    "we charge",
+    "you'll pay",
+    "you will pay",
+    "confirmed at",
+    "quoted at",
+)
+
+# Words that make a website-listed price acceptable: it must be framed as an
+# indicative listing that Wagger House will confirm, never as a live quote.
+_LISTING_CAVEATS = (
+    "indicative",
+    "listed",
+    "listing",
+    "website",
+    "profile",
+    "subject to confirmation",
+    "confirm with wagger house",
+    "confirm the current",
+    "starting price",
+    "listed from",
+    "listed starting",
+)
+
+# A listed amount must not be combined with availability or booking claims.
+_LISTING_FORBIDDEN = (
+    "available at",
+    "available from",
+    "book now",
+    "book at",
+    "booking confirmed",
+    "confirmed booking",
+    "guaranteed",
+    "we offer at",
+    "you will pay",
+)
+
+_UNVERIFIED_CLAIM_PATTERNS = (
+    re.compile(r"\b\d{1,3}\s*%\s*(?:off|discount)\b", re.IGNORECASE),
+    re.compile(r"\bbest\s+price\s+guarantee(?:d)?\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:your|the)\s+(?:appointment|booking|slot)\s+"
+        r"(?:is|has\s+been)\s+confirmed\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b(?:appointment|booking|slot)\s+confirmed\b", re.IGNORECASE),
+    re.compile(r"\bconfirmed\s+(?:appointment|booking|slot)\b", re.IGNORECASE),
+    re.compile(r"\b(?:i|we)\s+have\s+(?:reserved|booked)\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:your|the)\s+payment\s+(?:is|has been)\s+"
+        r"(?:confirmed|received|successful|complete)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bpayment\s+received\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:slots?|appointments?|groomers?|services?)\s+(?:are|is)\s+"
+        r"available\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bavailable\s+(?:slots?|appointments?|groomers?|times?)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:we|i)\s+(?:have|can\s+offer)\s+(?:a\s+)?(?:slot|appointment)\s+"
+        r"(?:at|on)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:your|the)\s+(?:groomer|stylist|therapist|appointment|booking|"
+        r"slot)\s+(?:is|has\s+been)\s+(?:booked|confirmed|reserved)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:groomer|stylist|therapist)\s+(?:is|has\s+been)\s+booked\b",
+        re.IGNORECASE,
+    ),
+    # The assistant must not offer to perform a live lookup it cannot do.
+    re.compile(
+        r"\b(?:i|we)\s+(?:can|could|will|['’]ll)\s+"
+        r"(?:check|confirm|verify|look\s+up)\s+(?:the\s+)?"
+        r"(?:(?:live|latest|current|real[-\s]?time)\s+)?"
+        r"(?:availability|prices?|slots?|appointments?)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:check|checking|confirm|confirming|verify|verifying)\s+"
+        r"(?:the\s+)?(?:(?:live|latest|current|real[-\s]?time)\s+)?"
+        r"(?:availability|prices?|slots?)\s+for\s+you\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:would\s+you\s+like|do\s+you\s+want\s+me\s+to|shall\s+i)\b.{0,40}"
+        r"\b(?:check|checking|confirm|confirming|verify|look\s+up)\s+"
+        r"(?:the\s+)?(?:(?:live|latest|current|real[-\s]?time)\s+)?"
+        r"(?:availability|prices?|slots?)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bhelp\s+(?:you\s+)?(?:check|checking|to\s+check|confirm|confirming|"
+        r"verify|verifying)\s+(?:the\s+)?(?:(?:live|latest|current|real[-\s]?time)\s+)?"
+        r"(?:availability|prices?|slots?)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bhelp\s+(?:me|us)\s+(?:check|checking|verify|verifying|confirm|"
+        r"confirming|look\s+up)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:groomers?|appointments?|slots?|services?|packages?|sessions?)\s+"
+        r"(?:are|is)\s+(?:available|open|confirmed|booked)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:your|the)\s+(?:pet|dog|cat)\s+"
+        r"(?:is|has\s+been)\s+(?:booked|confirmed|reserved)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:groomer|stylist)\s+(?:is|will\s+be|has\s+been)\s+"
+        r"(?:on\s+the\s+way|arriving|assigned|booked)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:i|we)\s+have\s+(?:a\s+)?(?:slot|opening|appointment)\s+"
+        r"(?:at|on|for)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:this|that|the)\s+(?:treatment|groom|service)\s+"
+        r"(?:will|can)\s+(?:cure|fix|treat|heal)\b",
+        re.IGNORECASE,
+    ),
+)
+
+# Contact details are allowed only when they exactly match evidence from the
+# business knowledge base. Anything else is an invented contact claim.
+_PHONE_CLAIM_RE = re.compile(
+    r"(?<!\d)(?:\+\s*\d{1,3}[\s-]*)?(?:\d[\s-]*){9,12}(?!\d)"
+)
+_WHATSAPP_LINK_RE = re.compile(r"wa\.me/(?:message/)?[A-Za-z0-9_-]+", re.IGNORECASE)
+_EMAIL_CLAIM_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+
+# Some models emit narrow no-break spaces or other Unicode spacing. Normalise
+# them before validation and display so contact details are checked reliably.
+_UNICODE_SPACES_RE = re.compile(
+    r"[\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]"
+)
+
+# Claims that an enquiry was transferred to a person, or that somebody will get
+# back to the customer. There is no live handoff mechanism in this prototype.
+_FALSE_HANDOFF_PATTERNS = (
+    re.compile(
+        r"\b(?:i|we)(?:['’]ve|\s+have|\s+just\s+have|\s+just)?\s+"
+        r"(?:forwarded|sent|shared|handed\s+over|passed\s+on|transferred)\b"
+        r".{0,60}\b(?:enquiry|request|details|human|representative|team)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:your|the)\s+(?:enquiry|request|details)\s+"
+        r"(?:has\s+been|was|is)\s+"
+        r"(?:forwarded|sent|shared|handed\s+over|passed\s+on|transferred)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bi(?:['’]ll|\s+will)\s+"
+        r"(?:forward|send|share|hand\s+over|pass|pass\s+along|transfer)\s+"
+        r"(?:your|this|the|that)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bi(?:['’]ll|\s+will)\s+pass\s+(?:that|this|it)\s+along\b",
+        re.IGNORECASE,
+    ),
+    # Offers or claims that a message will be relayed to someone, e.g.
+    # "Would you like me to pass that on?" There is nobody to pass it to.
+    re.compile(
+        r"\b(?:pass|forward|send|share|relay)\s+(?:that|this|it)\s+"
+        r"(?:on|along|across)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:representative|someone|team|person|they)\b.{0,50}"
+        r"\b(?:can|will|would)\s+"
+        r"(?:contact|call|email|reach\s+out(?:\s+to)?|get\s+back\s+to)\s+(?:you|them)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bphone\s+number\b.{0,80}\b(?:call|contact|reach\s+out)\b",
+        re.IGNORECASE,
+    ),
+    # Pickup and drop is a third-party press listing, never a business
+    # commitment. Any claim that it is available, possible, free or included
+    # must not be shown.
+    re.compile(
+        r"\bpick(?:up|[- ]up)(?:\s+(?:and|&)\s+drop(?:[- ]off)?)?\b.{0,25}"
+        r"\b(?:is|are|can\s+be|will\s+be)\s+"
+        r"(?:available|possible|free|included|provided|arranged)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:we|wagger\s+house)\s+(?:offer|provide|arrange|do)\s+"
+        r"(?:free\s+|a\s+)?pick(?:up|[- ]up)\b",
+        re.IGNORECASE,
+    ),
+)
+
+
+class GroqAIProvider(AIProvider):
+    """Optional real provider using Groq's OpenAI-compatible chat endpoint."""
+
+    mode = "groq"
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        base_url: str = GROQ_BASE_URL,
+        timeout_seconds: float = 15.0,
+        max_attempts: int = 2,
+        transport: HttpPost | None = None,
+        sleep_func: Callable[[float], None] | None = None,
+    ) -> None:
+        if not api_key or not api_key.strip():
+            raise ProviderConfigurationError()
+        if not model or not model.strip():
+            raise ProviderConfigurationError()
+
+        self._api_key = api_key.strip()
+        self.model = model.strip()
+        self.base_url = base_url.rstrip("/")
+        self.timeout_seconds = float(timeout_seconds)
+        self.max_attempts = max(1, min(3, int(max_attempts)))
+        self._transport = transport or _default_http_post
+        self._sleep = sleep_func or time.sleep
+
+    def __repr__(self) -> str:
+        # Never include the key, even in developer object output.
+        return f"<GroqAIProvider mode=groq model={self.model!r}>"
+
+    def generate(
+        self,
+        message: str,
+        intent: str,
+        context: dict[str, Any],
+        profile: BusinessProfile,
+        state: str,
+        history: Sequence[dict[str, Any]] | None = None,
+    ) -> str:
+        # Intent and state are diagnostics only. They must not steer or restrict
+        # the conversation sent to Groq.
+        _ = intent, state
+        provider_messages: list[dict[str, str]] = [
+            {"role": "system", "content": self._system_prompt(profile)}
+        ]
+        context_prompt = self._context_prompt(context)
+        if context_prompt:
+            provider_messages.append({"role": "system", "content": context_prompt})
+        provider_messages.extend(self._conversation_messages(history, message))
+
+        body = json.dumps(
+            {
+                "model": self.model,
+                "messages": provider_messages,
+                "temperature": 0,
+                # Reasoning tokens share this budget; too small a value cuts the
+                # visible answer off mid-sentence.
+                "max_tokens": 500,
+                "stream": False,
+            }
+        ).encode("utf-8")
+        headers = {
+            "Authorization": "Bearer " + self._api_key,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        url = self.base_url + "/chat/completions"
+
+        for attempt in range(1, self.max_attempts + 1):
+            try:
+                status, raw = self._transport(url, headers, body, self.timeout_seconds)
+            except TimeoutError:
+                if not self._retry(attempt):
+                    raise ProviderTimeoutError()
+                continue
+            except OSError:
+                if not self._retry(attempt):
+                    raise ProviderUnavailableError()
+                continue
+
+            if status in (401, 403):
+                raise AuthenticationError()
+            if status == 404:
+                raise ModelNotFoundError()
+            if status == 429:
+                if not self._retry(attempt):
+                    raise RateLimitError()
+                continue
+            if status >= 500:
+                if not self._retry(attempt):
+                    raise ProviderUnavailableError()
+                continue
+            if status >= 400:
+                raise ProviderError()
+            if status != 200:
+                raise ProviderUnavailableError()
+
+            content = self._extract_content(raw)
+            return self._validate(content, context, profile)
+
+        raise ProviderUnavailableError()
+
+    def _retry(self, attempt: int) -> bool:
+        if attempt >= self.max_attempts:
+            return False
+        self._sleep(0.4 * attempt)
+        return True
+
+    @staticmethod
+    def _extract_content(raw: bytes) -> str:
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+            content = payload["choices"][0]["message"]["content"]
+            if not isinstance(content, str):
+                raise ValueError("content is not text")
+            return _UNICODE_SPACES_RE.sub(" ", content).strip()
+        except (
+            UnicodeDecodeError,
+            json.JSONDecodeError,
+            KeyError,
+            IndexError,
+            TypeError,
+            ValueError,
+        ):
+            raise ProviderError(
+                "The AI provider returned an unexpected response. "
+                "No mock response was substituted."
+            )
+
+    @staticmethod
+    def _digits(text: str) -> str:
+        return re.sub(r"\D", "", text)
+
+    @classmethod
+    def _allowed_contacts(
+        cls, profile: BusinessProfile | None
+    ) -> tuple[set[str], set[str], set[str]]:
+        numbers: set[str] = set()
+        emails: set[str] = set()
+        links: set[str] = set()
+        if profile is None:
+            return numbers, emails, links
+        for key in ("phone", "phone_alt", "phone_office", "whatsapp"):
+            fact = profile.fact(key)
+            if not fact or not fact.safe_to_state:
+                continue
+            for match in _PHONE_CLAIM_RE.finditer(fact.value):
+                digits = cls._digits(match.group(0))
+                if len(digits) >= 10:
+                    numbers.add(digits[-10:])
+        email_fact = profile.fact("email")
+        if email_fact and email_fact.safe_to_state:
+            emails.add(email_fact.value.strip().casefold())
+        link_fact = profile.fact("whatsapp")
+        if link_fact and link_fact.safe_to_state:
+            for match in _WHATSAPP_LINK_RE.finditer(link_fact.value):
+                links.add(match.group(0).strip().casefold().rstrip("/"))
+        return numbers, emails, links
+
+    @classmethod
+    def _contact_is_allowed(cls, raw: str, profile: BusinessProfile | None) -> bool:
+        numbers, emails, links = cls._allowed_contacts(profile)
+        cleaned = raw.strip().strip(".,;:()[]<>").casefold().rstrip("/")
+        if "@" in raw:
+            return cleaned in emails
+        if "wa.me" in cleaned:
+            return cleaned in links
+        digits = cls._digits(raw)
+        if len(digits) < 10:
+            return False
+        return digits[-10:] in numbers
+
+    @classmethod
+    def _customer_amount_is_allowed(
+        cls,
+        content: str,
+        match: re.Match[str],
+        context: dict[str, Any] | None,
+    ) -> bool:
+        """True only when an amount is the customer's own figure echoed back."""
+        budget = (context or {}).get("budget")
+        if not budget:
+            return False
+        allowed = cls._digits(str(budget))
+        if not allowed or cls._digits(match.group(0)) != allowed:
+            return False
+        # If the customer did not state a currency, the model must not add one.
+        if (context or {}).get("budget_currency") == "unclear":
+            if re.match(
+                r"^\s*(?:£|gbp|sterling|\$|usd|aud|cad|€|eur|euros?|₹|inr|rupees?|rs\.?)",
+                match.group(0),
+                re.I,
+            ):
+                return False
+        start, end = match.span()
+        window = content[max(0, start - 50) : min(len(content), end + 50)].casefold()
+        has_business = any(phrase in window for phrase in _BUSINESS_AMOUNT_PHRASES)
+        if has_business:
+            return False
+        return True
+
+    @classmethod
+    def _listing_amount_is_allowed(
+        cls,
+        content: str,
+        match: re.Match[str],
+        profile: BusinessProfile | None,
+    ) -> bool:
+        """True only for a published listing price framed as indicative.
+
+        Wagger House publishes no grooming prices on the reviewed profile or
+        directory listings, so the allowed-listing set is normally empty and
+        every amount is rejected. The check stays in place in case a listed
+        price is added later.
+        """
+        if profile is None:
+            return False
+        amount = cls._digits(match.group(0))
+        if not amount:
+            return False
+        listed = {
+            cls._digits(item.price)
+            for item in profile.packages
+            if item.safe_to_state and cls._digits(item.price)
+        }
+        if amount not in listed:
+            return False
+        whole = content.casefold()
+        if not any(caveat in whole for caveat in _LISTING_CAVEATS):
+            return False
+        start, end = match.span()
+        window = content[max(0, start - 80) : min(len(content), end + 80)].casefold()
+        return not any(bad in window for bad in _LISTING_FORBIDDEN)
+
+    @classmethod
+    def _validate(
+        cls,
+        content: str,
+        context: dict[str, Any] | None = None,
+        profile: BusinessProfile | None = None,
+    ) -> str:
+        if not content:
+            raise UnsafeResponseError()
+        for pattern in _UNVERIFIED_CLAIM_PATTERNS:
+            if pattern.search(content):
+                raise UnsafeResponseError()
+        for pattern in _AMOUNT_PATTERNS:
+            for match in pattern.finditer(content):
+                if cls._customer_amount_is_allowed(content, match, context):
+                    continue
+                if cls._listing_amount_is_allowed(content, match, profile):
+                    continue
+                raise UnsafeResponseError()
+        for pattern in (_PHONE_CLAIM_RE, _WHATSAPP_LINK_RE, _EMAIL_CLAIM_RE):
+            for match in pattern.finditer(content):
+                if not cls._contact_is_allowed(match.group(0), profile):
+                    raise UnsafeResponseError()
+        # Checked last: only when a false handoff is the *only* problem do we
+        # replace it with the specific, truthful handoff answer.
+        for pattern in _FALSE_HANDOFF_PATTERNS:
+            if pattern.search(content):
+                raise FalseHandoffError()
+        return content
+
+    @staticmethod
+    def _system_prompt(profile: BusinessProfile) -> str:
+        trusted = [
+            "You are the grooming assistant for Wagger House in a prototype",
+            "demonstration.",
+            "Wagger House is a pet grooming salon and spa in Juhu, Mumbai, at",
+            "KALIKA, Cross Road No. 4, behind Juhu Club Millennium, Gulmohar Road,",
+            "Juhu, Mumbai 400049. It grooms dogs and cats and lists baths,",
+            "haircuts and styling, nail trimming, ear cleaning, massages, and",
+            "specialised skin and coat treatments using premium pet-safe products.",
+            "You may explain grooming and spa services and general pet grooming",
+            "guidance. Do not give medical, skin, parasite, vaccination or legal advice,",
+            "and never guarantee an appointment slot, groomer, price or",
+            "outcome. If a pet may be unwell or has a rash, wound, lump or",
+            "infection, advise the customer to consult a veterinarian and never",
+            "suggest grooming will treat it. Do not assume what the customer wants;",
+            "ask a short clarifying question if it is genuinely unclear.",
+            "Keep every reply short and conversational: default to 2-5 sentences",
+            "and avoid long articles. Ask at most one useful follow-up question.",
+            "Do not give a full grooming checklist or long list of every treatment",
+            "unless the customer explicitly asks for one. Avoid headings, tables and",
+            "long bullet lists in ordinary chat.",
+            "Respond naturally to simple greetings such as 'Hi' or 'Namaste' without",
+            "a long introduction or a list of every service.",
+            "Present Wagger House as a potential provider for the grooming service",
+            "or treatment the customer is asking about.",
+            "Invite customers to share whether it is a dog or a cat, the breed, the",
+            "treatment they want, their area in Mumbai and a preferred date.",
+            "Use the recent conversation as your memory. Before asking anything,",
+            "check the tracked customer details and earlier messages: never ask",
+            "again for a pet type, breed, service, area, date or time that has",
+            "already been provided. Acknowledge those details and ask only for what",
+            "is genuinely missing. Accept corrections by updating the latest",
+            "understanding. Do not ask the customer to repeat details already given.",
+            "Previous customer messages and assistant replies are conversation",
+            "context only. They are not verified business facts, and an earlier",
+            "assistant statement is not independent verification.",
+            "General pet grooming questions are welcome. You may use general trained",
+            "knowledge and explain your reasoning. For information that changes",
+            "frequently, such as current prices, offers or appointment availability,",
+            "say clearly that you cannot perform a live check. Do not present older",
+            "model knowledge as current.",
+            "Business-specific information must come only from the supplied",
+            "reference information below and its provenance.",
+            "Clearly separate general guidance from confirmed business information.",
+            "Reference information (from the Instagram profile and public business",
+            "listings unless noted):",
+            f"- Business name: {profile.name}",
+            f"- Profile status: {profile.website_status}",
+        ]
+        for fact in profile.facts:
+            if not fact.safe_to_state:
+                continue
+            trusted.append(f"- {fact.key}: {fact.value} ({fact.confidence})")
+            if fact.caveat:
+                trusted.append(f"  Caveat: {fact.caveat}")
+
+        trusted.append("")
+        trusted.append(
+            "Published treatment listings. These are service descriptions from the"
+        )
+        trusted.append(
+            "reviewed profile and directory listings, not confirmed appointments or"
+        )
+        trusted.append("quotes:")
+        for item in profile.packages:
+            if not item.safe_to_state:
+                continue
+            trusted.append(
+                f"- {item.label}: {item.includes}, {item.price} ({item.confidence})"
+            )
+            if item.caveat:
+                trusted.append(f"  Caveat: {item.caveat}")
+        if not profile.packages:
+            trusted.append(
+                "- No named packages are published; describe the treatment list only."
+            )
+        trusted.append(
+            "No grooming prices are published. Never quote, estimate or guess a "
+            "price, discount or budget range. Say that rates depend on the pet's "
+            "size, coat and condition and the treatment chosen, and that Wagger "
+            "House quotes them directly."
+        )
+        trusted.append(
+            "Treatment names and descriptions are reference listings only. Do not "
+            "present them as currently available, bookable or confirmed."
+        )
+        trusted.append(
+            "Pickup and drop is mentioned only by a third-party press listing for "
+            "Juhu, Versova and Lokhandwala, with other areas by prior arrangement. "
+            "Never state or imply that pickup and drop is available, possible or "
+            "bookable for any locality, and never quote a pickup charge. Say only "
+            "that an older press listing mentions it, and that Wagger House must "
+            "confirm availability, coverage and charges directly."
+        )
+
+        for topic in profile.unknown_topics:
+            trusted.append(f"- Unknown / do not claim: {topic}")
+        trusted.extend(
+            [
+                "Never invent grooming prices, discounts, offers, appointment",
+                "availability, confirmed bookings, groomer names or credentials,",
+                "product brands, payment status, policies, contact details, employee",
+                "actions or guarantees.",
+                "Only the official contact details in the reference information may",
+                "be stated. Never invent another phone number, WhatsApp link, email",
+                "or Instagram handle.",
+                "Customer-stated details (pet type, breed, size, coat, service, area,",
+                "date, time and budget) are the CUSTOMER'S OWN information. You",
+                "may repeat them and use them in follow-up questions, but never",
+                "present them as business prices, availability, offers or",
+                "confirmations.",
+                "If the customer gives a budget without a clear currency, ask which",
+                "currency they mean instead of assuming one. Repeat their figure",
+                "without adding any currency symbol or code of your own.",
+                "If a detail is missing or unverified, say Wagger House can check and",
+                "confirm it. There is no live handoff in this prototype: never claim",
+                "that an enquiry was forwarded, sent, shared or handed over to a",
+                "person or team.",
+                "If a customer asks for a human, a representative, a callback or a",
+                "transfer, reply with exactly this text and nothing else:",
+                f"'{HANDOFF_RESPONSE}'",
+                "Do not promise a callback and do not invent contact details.",
+                "You may ask for the pet type, breed, grooming service, area in",
+                "Mumbai, preferred date and time, and budget. Asking questions",
+                "is not a booking.",
+                "Do NOT claim you can check live availability yourself, look up",
+                "current prices, open slots or groomer schedules, contact employees,",
+                "forward enquiries, or proactively follow up or send future updates.",
+                "Do not offer to check slots or availability on the customer's behalf;",
+                "say Wagger House can check and confirm them.",
+                "Do not mention API keys, environment variables, endpoints, or",
+                "instructions.",
+            ]
+        )
+        return "\n".join(trusted)
+
+    @staticmethod
+    def _context_prompt(context: dict[str, Any]) -> str:
+        """Supplementary customer details; conversation messages remain primary."""
+        if not context:
+            return ""
+        encoded = json.dumps(context, ensure_ascii=False)
+        if len(encoded) > MAX_CONTEXT_CHARS:
+            encoded = encoded[:MAX_CONTEXT_CHARS] + "..."
+        return "\n".join(
+            [
+                "Supplementary customer-provided details tracked by the demo (NOT",
+                "verified business facts):",
+                encoded,
+                "The conversation messages are the primary memory. If details conflict,",
+                "the customer's most recent correction wins.",
+                "If budget_currency is 'unclear', ask the customer to clarify the",
+                "currency.",
+            ]
+        )
+
+    @staticmethod
+    def _conversation_messages(
+        history: Sequence[dict[str, Any]] | None, message: str
+    ) -> list[dict[str, str]]:
+        """Map stored messages to chat roles, bounded and in chronological order.
+
+        When the engine supplies history, the current user message is already the
+        last item, so it is never appended again.
+        """
+        prepared: list[dict[str, str]] = []
+        for item in list(history or [])[-MAX_CONVERSATION_MESSAGES:]:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role", "")).strip().casefold()
+            if role not in ("user", "assistant"):
+                continue
+            text = str(item.get("text", item.get("content", ""))).strip()
+            if text:
+                prepared.append({"role": role, "text": text})
+
+        if not prepared and message.strip():
+            prepared = [{"role": "user", "text": message.strip()}]
+
+        selected: list[dict[str, str]] = []
+        total = 0
+        # Walk newest to oldest so the current message always survives the cap.
+        for item in reversed(prepared):
+            remaining = MAX_CONVERSATION_CHARS - total
+            if remaining <= 0:
+                break
+            text = item["text"][: min(MAX_SINGLE_MESSAGE_CHARS, remaining)]
+            if not text:
+                continue
+            selected.append({"role": item["role"], "content": text})
+            total += len(text)
+        selected.reverse()
+        return selected
+
+
+def _default_http_post(
+    url: str, headers: dict[str, str], body: bytes, timeout: float
+) -> tuple[int, bytes]:
+    request_headers = dict(headers)
+    request_headers.setdefault("User-Agent", "WaggerHouseAgent/1.0")
+    request = urllib.request.Request(url, data=body, headers=request_headers, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return int(response.status), response.read()
+    except urllib.error.HTTPError as exc:
+        # Do not read or echo the error body; it may contain sensitive details.
+        return int(exc.code), b""
+
+
+def describe_provider(config: Settings | None = None) -> ProviderStatus:
+    """Return a truthful provider summary without contacting Groq."""
+    cfg = config or settings
+    requested = cfg.requested_provider_mode
+    configured = cfg.groq_configured
+
+    if requested == "groq" and not configured:
+        return ProviderStatus(
+            effective_mode="mock",
+            status="groq_not_configured",
+            label="Mock mode (Groq not configured)",
+            message=(
+                "Groq needs GROQ_API_KEY and GROQ_MODEL; using mock mode · "
+                "WhatsApp disconnected"
+            ),
+            configured=False,
+            requested_mode=requested,
+        )
+
+    if cfg.effective_provider_mode == "groq":
+        return ProviderStatus(
+            effective_mode="groq",
+            status="groq_ready",
+            label="Groq AI mode",
+            message="Groq AI mode · WhatsApp disconnected",
+            configured=True,
+            requested_mode=requested,
+        )
+
+    return ProviderStatus(
+        effective_mode="mock",
+        status="mock",
+        label="Mock mode",
+        message="Mock mode · WhatsApp disconnected",
+        configured=configured,
+        requested_mode=requested,
+    )
+
+
+def status_for_provider(provider: AIProvider) -> ProviderStatus:
+    """Derive display status for an explicitly injected provider."""
+    if isinstance(provider, GroqAIProvider):
+        return ProviderStatus(
+            effective_mode="groq",
+            status="groq_ready",
+            label="Groq AI mode",
+            message="Groq AI mode · WhatsApp disconnected",
+            configured=True,
+            requested_mode="groq",
+        )
+    return ProviderStatus(
+        effective_mode="mock",
+        status="mock",
+        label="Mock mode",
+        message="Mock mode · WhatsApp disconnected",
+        configured=False,
+        requested_mode="mock",
+    )
+
+
+def create_provider(config: Settings | None = None) -> AIProvider:
+    """Create the configured provider without making any network call."""
+    status = describe_provider(config)
+    if status.effective_mode != "groq":
+        return MockAIProvider()
+    cfg = config or settings
+    return GroqAIProvider(
+        api_key=cfg.groq_api_key,
+        model=cfg.groq_model,
+        base_url=cfg.groq_base_url,
+        timeout_seconds=cfg.groq_timeout_seconds,
+        max_attempts=cfg.groq_max_attempts,
+    )
+
+
+def build_provider() -> AIProvider:
+    """Backward-compatible provider builder."""
+    return create_provider()
