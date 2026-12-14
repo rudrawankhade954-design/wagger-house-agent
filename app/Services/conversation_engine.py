@@ -729,7 +729,28 @@ class WaggerHouseConversationEngine:
         state: str,
     ) -> str:
         """Deterministic safe fallback when a Groq response fails validation."""
-        _ = message, state
+        _ = state
+        lower = message.casefold()
+        if any(
+            phrase in lower
+            for phrase in (
+                "pickup",
+                "pick up",
+                "pick-up",
+                "picked up",
+                "collect my",
+                "drop off",
+                "drop-off",
+                "doorstep",
+            )
+        ):
+            return (
+                "A third-party press listing mentions a pickup and drop option "
+                "around Juhu, Versova and Lokhandwala, with other areas by prior "
+                "arrangement, but Wagger House does not publish these terms "
+                "itself. Please confirm coverage, timings and any charges "
+                "directly with Wagger House on +91 99303 23854."
+            )
         budget = context.get("budget")
         budget_currency = context.get("budget_currency", "unclear")
         name = context.get("name")

@@ -643,6 +643,20 @@ _UNVERIFIED_CLAIM_PATTERNS = (
         r"(?:will|can)\s+(?:cure|fix|treat|heal)\b",
         re.IGNORECASE,
     ),
+    # Pickup and drop is a third-party press listing, never a business
+    # commitment. Any claim that it is available, possible, free or included
+    # must not be shown.
+    re.compile(
+        r"\bpick(?:up|[- ]up)(?:\s+(?:and|&)\s+drop(?:[- ]off)?)?\b.{0,25}"
+        r"\b(?:is|are|can\s+be|will\s+be)\s+"
+        r"(?:available|possible|free|included|provided|arranged)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:we|wagger\s+house)\s+(?:offer|provide|arrange|do)\s+"
+        r"(?:free\s+|a\s+)?pick(?:up|[- ]up)\b",
+        re.IGNORECASE,
+    ),
 )
 
 # Contact details are allowed only when they exactly match evidence from the
@@ -699,20 +713,6 @@ _FALSE_HANDOFF_PATTERNS = (
     ),
     re.compile(
         r"\bphone\s+number\b.{0,80}\b(?:call|contact|reach\s+out)\b",
-        re.IGNORECASE,
-    ),
-    # Pickup and drop is a third-party press listing, never a business
-    # commitment. Any claim that it is available, possible, free or included
-    # must not be shown.
-    re.compile(
-        r"\bpick(?:up|[- ]up)(?:\s+(?:and|&)\s+drop(?:[- ]off)?)?\b.{0,25}"
-        r"\b(?:is|are|can\s+be|will\s+be)\s+"
-        r"(?:available|possible|free|included|provided|arranged)\b",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\b(?:we|wagger\s+house)\s+(?:offer|provide|arrange|do)\s+"
-        r"(?:free\s+|a\s+)?pick(?:up|[- ]up)\b",
         re.IGNORECASE,
     ),
 )

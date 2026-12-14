@@ -338,6 +338,26 @@ def test_model_cannot_offer_live_lookups() -> None:
         ].casefold()
 
 
+def test_pickup_availability_claim_is_replaced_with_caveat() -> None:
+    provider, _calls = make_provider(
+        status=200,
+        body=completion(
+            "Yes, pickup and drop is available from Bandra at no extra charge."
+        ),
+    )
+    engine = WaggerHouseConversationEngine(
+        store=InMemoryConversationStore(), provider=provider
+    )
+    result = engine.handle("pickup-claim", "Do you pick up from Bandra?")
+
+    response = result["response"]
+    assert result["provider_status"] == "groq_guardrail"
+    assert "pickup and drop is available" not in response.casefold()
+    assert "third-party press listing" in response
+    assert "confirm coverage" in response
+    assert "cannot transfer" not in response.casefold()
+
+
 def test_unverified_package_prices_are_rejected() -> None:
     profile = load_knowledge()
 
