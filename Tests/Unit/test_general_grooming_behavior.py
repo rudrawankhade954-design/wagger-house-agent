@@ -67,12 +67,13 @@ def test_hi_gets_a_short_natural_greeting() -> None:
     assert "COVID" not in response.casefold()
 
 
-def test_greeting_uses_a_culturally_appropriate_namaste() -> None:
+def test_visible_greetings_do_not_use_a_religious_salaam() -> None:
     mock_reply = MockAIProvider().generate(
         "Hi", "greeting", {}, load_knowledge(), "initial"
     )
 
-    assert "namaste" in mock_reply.casefold()
+    assert "hello" in mock_reply.casefold()
+    assert "namaste" not in mock_reply.casefold()
     assert "assalamu alaikum" not in AIProvider.NEW_CONVERSATION_MESSAGE.casefold()
 
 

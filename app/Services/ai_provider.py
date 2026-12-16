@@ -187,7 +187,7 @@ class MockAIProvider(AIProvider):
 
         if intent == "greeting":
             return self._with_noted(
-                "Namaste! I'm the AI assistant for Wagger House, the pet grooming "
+                "Hello! I'm the AI assistant for Wagger House, the pet grooming "
                 "salon and spa in Juhu. I can help with dog and cat grooming, baths, "
                 "haircuts, spa treatments and appointment questions. Mock mode; "
                 "WhatsApp is disconnected and no customer data is written to disk. "
@@ -1173,7 +1173,7 @@ class GroqAIProvider(AIProvider):
             "Do not give a full grooming checklist or long list of every treatment",
             "unless the customer explicitly asks for one. Avoid headings, tables and",
             "long bullet lists in ordinary chat.",
-            "Respond naturally to simple greetings such as 'Hi' or 'Namaste' without",
+            "Respond naturally to simple greetings such as 'Hi' without",
             "a long introduction or a list of every service.",
             "Present Wagger House as a potential provider for the grooming service",
             "or treatment the customer is asking about.",

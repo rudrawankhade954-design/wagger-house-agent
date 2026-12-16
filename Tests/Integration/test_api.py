@@ -89,7 +89,7 @@ def test_websocket_round_trip() -> None:
 
 def test_initial_welcome_message_is_short_professional_and_disclaimed() -> None:
     script = client.get("/static/app.js").text
-    start = "Namaste! I'm the AI assistant for Wagger House."
+    start = "Hello! I'm the AI assistant for Wagger House."
 
     assert "Assalamu alaikum" not in script
     match = re.search(r'"' + re.escape(start) + r'.*?"', script)
